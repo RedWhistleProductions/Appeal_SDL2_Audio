@@ -1,0 +1,24 @@
+{
+    "schema_version":  1,
+    "name":  "Appeal_SDL2_Audio",
+    "version":  "1.0.0-beta.1",
+    "module":  "Audio",
+    "platforms":  [
+                      "windows-x64",
+                      "linux-x64"
+                  ],
+    "artifacts":  {
+                      "windows":  "Appeal_SDL2_Audio.dll",
+                      "linux":  "Appeal_SDL2_Audio.so"
+                  },
+    "runtime_dependencies":  {
+                                 "windows":  [
+                                                 "SDL2.dll",
+                                                 "SDL2_mixer.dll"
+                                             ],
+                                 "linux_debian":  [
+                                                      "libsdl2-2.0-0",
+                                                      "libsdl2-mixer-2.0-0"
+                                                  ]
+                             }
+}
