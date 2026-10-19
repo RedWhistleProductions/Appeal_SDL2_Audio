@@ -12,6 +12,8 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -21,7 +23,7 @@
 #include "File_IO.h"
 
 
-std::string Resources, Music_Path, SFX_Path;
+std::string Resources, Music_Path, SFX_Path, Playlist_Path;
 
 
 int Frequency, Chanels, Chunksize;
@@ -31,6 +33,23 @@ bool Track_Was_Playing = false;
 bool DEBUG = false;
 bool Audio_Ready = false;
 int Music_Volume = MIX_MAX_VOLUME;
+
+// Serialize script commands with the playback monitor. Commands also call each other.
+std::recursive_mutex Audio_Mutex;
+std::atomic<bool> Stop_Monitor{false};
+SDL_Thread *Playback_Monitor = nullptr;
+
+extern "C" void Update();
+
+int Monitor_Playback(void *)
+{
+	while(!Stop_Monitor.load())
+	{
+		Update();
+		SDL_Delay(10);
+	}
+	return 0;
+}
 
 Named_List<Music> Sound_Track;
 Named_List<SFX> SFX_List;
@@ -127,11 +146,23 @@ bool Ensure_Audio()
 	return true;
 }
 
+extern "C" void Set_Playlist_Path(std::string Path)
+{
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
+	Playlist_Path = Path;
+	if(!Playlist_Path.empty() && Playlist_Path.back() != '/' && Playlist_Path.back() != '\\')
+	{
+		Playlist_Path += '/';
+	}
+}
+
 extern "C" void Set_Paths(std::string Path_of_Resources)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Resources = Path_of_Resources;
 	Music_Path = Resources + "/Audio/Music/";
     SFX_Path =  Resources + "/Audio/SFX/";
+	Set_Playlist_Path(Resources + "/Audio/Playlist");
 }
 
 extern "C" void Constructor()
@@ -148,11 +179,26 @@ extern "C" void Constructor()
 	{
 		printf( "SDL_Audio could not initialize! SDL_Error: %s\n", SDL_GetError() );
 	}
+	Stop_Monitor = false;
+	Playback_Monitor = SDL_CreateThread(Monitor_Playback, "Appeal Audio", nullptr);
+	if(Playback_Monitor == nullptr)
+	{
+		std::cerr << "Audio playback monitor could not start: " << SDL_GetError() << std::endl;
+	}
 }
 
 
 extern "C" void Destructor()
 {
+	// Join before taking the state lock or closing SDL, so the worker cannot deadlock
+	// with shutdown or execute code after this plugin is unloaded.
+	Stop_Monitor = true;
+	if(Playback_Monitor != nullptr)
+	{
+		SDL_WaitThread(Playback_Monitor, nullptr);
+		Playback_Monitor = nullptr;
+	}
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Audio_Ready)
 	{
 		Mix_HaltMusic();
@@ -169,11 +215,13 @@ extern "C" void Destructor()
 
 extern "C" void Debug(bool Enable)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	DEBUG = Enable;
 }
 
 extern "C" void Play()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Music_On = true;
 	if(Music_On && Ensure_Audio())
 	{
@@ -191,12 +239,14 @@ extern "C" void Play()
 
 extern "C" void Play_Track(int Track)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Sound_Track.Go_To(Track);
 	Play();
 }
 
 extern "C" void Play_Song(std::string Name)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Sound_Track.Find(Name))
 	{
 		Play();
@@ -210,6 +260,7 @@ extern "C" void Play_Song(std::string Name)
 
 extern "C" void Load_Song(std::string Name, std::string Music_File)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(!Ensure_Audio()) return;
 
 	Sound_Track.Add_Node();
@@ -220,6 +271,7 @@ extern "C" void Load_Song(std::string Name, std::string Music_File)
 
 extern "C" void Stop()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Music_On = false;
 	Track_Was_Playing = false;
 	if(Sound_Track.Nodes > 0)
@@ -237,19 +289,22 @@ extern "C" void Stop()
 
 extern "C" void Next()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Sound_Track.Next();
 	Play();
 }
 
 extern "C" void Back()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Sound_Track.Back();
 	Play();
 }
 
 extern "C" void Load_Play_List(std::string Play_List)
 {
-	Play_List = Music_Path + Play_List;
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
+	Play_List = Playlist_Path + Play_List;
 	std::string Name, File_Name;
 	std::ifstream File(Play_List.c_str());
 
@@ -276,6 +331,7 @@ extern "C" void Load_Play_List(std::string Play_List)
 
 extern "C" void Load_SFX(std::string Name, std::string SFX_File)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(!Ensure_Audio()) return;
 
 	SFX_List.Add_Node();
@@ -285,23 +341,27 @@ extern "C" void Load_SFX(std::string Name, std::string SFX_File)
 
 extern "C" void Play_SFX()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(SFX_On && Ensure_Audio())SFX_List.Current->Value.Play();
 }
 
 extern "C" void Play_SFX_Name(std::string Name)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	SFX_List.Find(Name);
 	Play_SFX();
 }
 
 extern "C" void Mute()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	SFX_On = false;
 	Stop();
 }
 
 extern "C" void UnMute()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	SFX_On = true;
 	Music_On = true;
 	Play();
@@ -309,6 +369,7 @@ extern "C" void UnMute()
 
 extern "C" void Set_Volume(int Volume)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Volume < 0) Volume = 0;
 	if(Volume > 128) Volume = 128;
 	Music_Volume = Volume;
@@ -320,11 +381,13 @@ extern "C" void Set_Volume(int Volume)
 
 extern "C" int Get_Volume()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	return Music_Volume;
 }
 
 extern "C" void Set_Volume_Percent(int Percent)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Percent < 0) Percent = 0;
 	if(Percent > 100) Percent = 100;
 	Set_Volume((Percent * MIX_MAX_VOLUME + 50) / 100);
@@ -332,11 +395,13 @@ extern "C" void Set_Volume_Percent(int Percent)
 
 extern "C" int Get_Volume_Percent()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	return (Music_Volume * 100 + (MIX_MAX_VOLUME / 2)) / MIX_MAX_VOLUME;
 }
 
 extern "C" void Set_Current_Loop(int Loop)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Sound_Track.Nodes > 0)
 	{
 		Sound_Track.Current->Value.Loop = Loop != 0;
@@ -349,6 +414,7 @@ extern "C" void Set_Current_Loop(int Loop)
 
 extern "C" bool Current_Looping()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Sound_Track.Nodes > 0)
 	{
 		return Sound_Track.Current->Value.Loop;
@@ -356,18 +422,21 @@ extern "C" bool Current_Looping()
 	return false;
 }
 
-extern "C" void Set_Auto_Play(int Auto_Play_On)
+extern "C" void Auto_Play_Next(int Auto_Play_On)
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	Auto_Play = Auto_Play_On != 0;
 }
 
-extern "C" bool Auto_Playing()
+extern "C" bool Auto_Play_Next_Status()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	return Auto_Play;
 }
 
 extern "C" void Update()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(!Auto_Play || !Music_On || !Audio_Ready || Sound_Track.Nodes < 1)
 	{
 		if(Audio_Ready)
@@ -390,6 +459,7 @@ extern "C" void Update()
 
 extern "C" std::string Current_Song()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	if(Sound_Track.Nodes > 0)
 	{
 		return Sound_Track.Current->Name;
@@ -399,5 +469,12 @@ extern "C" std::string Current_Song()
 
 extern "C" bool Is_Muted()
 {
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	return !Music_On;
+}
+
+extern "C" bool Is_Playing()
+{
+	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
+	return Audio_Ready && Mix_PlayingMusic() != 0;
 }
