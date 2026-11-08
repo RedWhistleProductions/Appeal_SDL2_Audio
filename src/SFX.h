@@ -4,6 +4,7 @@
 **********************************/
 
 #pragma once
+#include <filesystem>
 
 #ifdef __MINGW32__
 	///Windows
@@ -20,6 +21,7 @@
 #endif
 
 #include <string>
+#include <utility>
 #include <iostream>
 
 extern std::string SFX_Path;
@@ -32,6 +34,14 @@ public:
     int Channel;
     std::string Name;
     SFX();
+    ~SFX() { if(Effect) Mix_FreeChunk(Effect); }
+    SFX(const SFX&) = delete;
+    SFX &operator=(const SFX&) = delete;
+    SFX(SFX &&Other) noexcept : Effect(std::exchange(Other.Effect, nullptr)), Channel(Other.Channel), Name(std::move(Other.Name)) {}
+    SFX &operator=(SFX &&Other) noexcept {
+        if(this != &Other) { if(Effect) Mix_FreeChunk(Effect); Effect = std::exchange(Other.Effect, nullptr); Channel = Other.Channel; Name = std::move(Other.Name); }
+        return *this;
+    }
     void Load(std::string name);
     void Play();
     void Play(int);
@@ -41,13 +51,15 @@ public:
 SFX::SFX()
 {
     Effect = NULL;
+    Channel = -1;
 }
 
 
 void SFX::Load(std::string File)
 {
     Name = File;
-    File = SFX_Path + Name;
+    if(!std::filesystem::path(File).is_absolute() && !std::filesystem::exists(File))
+        File = SFX_Path + Name;
     if(Effect != NULL)Mix_FreeChunk(Effect);
     Effect = Mix_LoadWAV(File.c_str() );
     /*

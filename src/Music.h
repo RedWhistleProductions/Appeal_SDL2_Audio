@@ -4,6 +4,7 @@
 **********************************/
 
 #pragma once
+#include <filesystem>
 
 #ifdef __MINGW32__
 	///Windows
@@ -20,6 +21,7 @@
 #endif
 
 #include <string>
+#include <utility>
 #include <iostream>
 
 extern  std::string Music_Path;
@@ -35,6 +37,13 @@ public:
 
     Music();
     ~Music();
+    Music(const Music&) = delete;
+    Music &operator=(const Music&) = delete;
+    Music(Music &&Other) noexcept : MUSIC_ON(Other.MUSIC_ON), Song(std::exchange(Other.Song, nullptr)), Loop(Other.Loop), Name(std::move(Other.Name)) {}
+    Music &operator=(Music &&Other) noexcept {
+        if(this != &Other) { if(Song) Mix_FreeMusic(Song); Song = std::exchange(Other.Song, nullptr); MUSIC_ON = Other.MUSIC_ON; Loop = Other.Loop; Name = std::move(Other.Name); }
+        return *this;
+    }
     int Load(std::string);
     bool Play();
     void Stop();
@@ -51,14 +60,14 @@ Music::Music()
 Music::~Music()
 {
     //free the memory used by the sound engine and close it
-    Stop(); 
-    Mix_FreeMusic( Song );
+    if(Song) Mix_FreeMusic(Song);
 }
 
 int Music::Load(std::string Music_File)
 {
     Name = Music_File;
-    Music_File = Music_Path + Name;
+    if(!std::filesystem::path(Music_File).is_absolute() && !std::filesystem::exists(Music_File))
+        Music_File = Music_Path + Name;
 
     if(DEBUG) std::cout << "Loading: " << Music_File << std::endl;
 

@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <map>
+#include <memory>
+#include <array>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -33,6 +36,32 @@ bool Track_Was_Playing = false;
 bool DEBUG = false;
 bool Audio_Ready = false;
 int Music_Volume = MIX_MAX_VOLUME;
+
+// PCM streams are mixed by SDL_mixer; only this small mutex is taken by its callback.
+struct Video_Sound {
+    SDL_AudioStream *Stream=nullptr;bool Paused=false;uint64_t Consumed=0;
+    ~Video_Sound(){if(Stream)SDL_FreeAudioStream(Stream);}
+};
+std::mutex Video_Sound_Mutex;
+std::map<std::string,std::unique_ptr<Video_Sound>> Video_Sounds;
+std::atomic<int> Video_Sound_Gain{MIX_MAX_VOLUME};
+std::atomic<bool> Video_Sound_Muted{false};
+void Mix_Video(void*,Uint8 *Output,int Length)
+{
+    std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);
+    std::array<Uint8,8192> Buffer{};
+    for(auto &Item:Video_Sounds) {
+        auto &Sound=*Item.second;if(Sound.Paused)continue;
+        for(int Offset=0;Offset<Length;) {
+            const int Bytes=SDL_AudioStreamGet(Sound.Stream,Buffer.data(),std::min(int(Buffer.size()),Length-Offset));
+            if(Bytes<=0)break;
+            Sound.Consumed+=Bytes/4;
+            SDL_MixAudioFormat(Output+Offset,Buffer.data(),AUDIO_S16SYS,Bytes,Video_Sound_Muted?0:Video_Sound_Gain.load());
+            Offset+=Bytes;
+        }
+    }
+}
+void Clear_Video_Sounds(){std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);Video_Sounds.clear();}
 
 // Serialize script commands with the playback monitor. Commands also call each other.
 std::recursive_mutex Audio_Mutex;
@@ -138,6 +167,7 @@ bool Ensure_Audio()
 	}
 
 	Audio_Ready = true;
+    Mix_SetPostMix(Mix_Video,nullptr);
 	Mix_VolumeMusic(Music_Volume);
 	if(DEBUG)
 	{
@@ -199,6 +229,11 @@ extern "C" void Destructor()
 		Playback_Monitor = nullptr;
 	}
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
+    if(Audio_Ready) { Mix_HaltMusic(); Mix_HaltChannel(-1); }
+    if(Audio_Ready) Mix_SetPostMix(nullptr,nullptr);
+    Clear_Video_Sounds();
+    Sound_Track.Clear();
+    SFX_List.Clear();
 	if(Audio_Ready)
 	{
 		Mix_HaltMusic();
@@ -301,6 +336,15 @@ extern "C" void Back()
 	Play();
 }
 
+extern "C" void Clear_Play_List()
+{
+    std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
+    if(Audio_Ready) Mix_HaltMusic();
+    Music_On = false;
+    Track_Was_Playing = false;
+    Sound_Track.Clear();
+}
+
 extern "C" void Load_Play_List(std::string Play_List)
 {
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
@@ -342,18 +386,18 @@ extern "C" void Load_SFX(std::string Name, std::string SFX_File)
 extern "C" void Play_SFX()
 {
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
-	if(SFX_On && Ensure_Audio())SFX_List.Current->Value.Play();
+	if(SFX_On && SFX_List.Nodes > 0 && Ensure_Audio()) SFX_List.Current->Value.Play();
 }
 
 extern "C" void Play_SFX_Name(std::string Name)
 {
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
-	SFX_List.Find(Name);
-	Play_SFX();
+	if(SFX_List.Find(Name)) Play_SFX();
 }
 
 extern "C" void Mute()
 {
+    Video_Sound_Muted=true;
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	SFX_On = false;
 	Stop();
@@ -361,10 +405,11 @@ extern "C" void Mute()
 
 extern "C" void UnMute()
 {
+    Video_Sound_Muted=false;
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	SFX_On = true;
 	Music_On = true;
-	Play();
+	if(Sound_Track.Nodes>0) Play();
 }
 
 extern "C" void Set_Volume(int Volume)
@@ -373,6 +418,7 @@ extern "C" void Set_Volume(int Volume)
 	if(Volume < 0) Volume = 0;
 	if(Volume > 128) Volume = 128;
 	Music_Volume = Volume;
+    Video_Sound_Gain=Volume;
 	if(Audio_Ready)
 	{
 		Mix_VolumeMusic(Music_Volume);
@@ -477,4 +523,37 @@ extern "C" bool Is_Playing()
 {
 	std::lock_guard<std::recursive_mutex> Lock(Audio_Mutex);
 	return Audio_Ready && Mix_PlayingMusic() != 0;
+}
+
+extern "C" bool Queue_Video(const char *Name,const int16_t *Samples,int Frames,int Rate,int Channels)
+{
+    if(!Name || !Samples || Frames<=0 || Frames>480000 || Rate!=48000 || Channels!=2)return false;
+    std::lock_guard<std::recursive_mutex> Audio_Lock(Audio_Mutex);
+    if(!Ensure_Audio())return false;
+    std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);
+    auto &Sound=Video_Sounds[Name];
+    if(!Sound) {
+        Sound=std::make_unique<Video_Sound>();
+        Sound->Stream=SDL_NewAudioStream(AUDIO_S16SYS,2,48000,AUDIO_S16SYS,2,44100);
+        if(!Sound->Stream){Video_Sounds.erase(Name);return false;}
+    }
+    if(SDL_AudioStreamAvailable(Sound->Stream)>44100*4)return false;
+    return SDL_AudioStreamPut(Sound->Stream,Samples,Frames*4)==0;
+}
+extern "C" void Pause_Video(const char *Name,bool Paused)
+{
+    if(!Name)return;
+    std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);
+    auto It=Video_Sounds.find(Name);if(It!=Video_Sounds.end())It->second->Paused=Paused;
+}
+extern "C" void Flush_Video(const char *Name)
+{
+    if(!Name)return;
+    std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);Video_Sounds.erase(Name);
+}
+extern "C" uint64_t Video_Audio_Frames(const char *Name)
+{
+    if(!Name)return 0;
+    std::lock_guard<std::mutex> Lock(Video_Sound_Mutex);
+    auto It=Video_Sounds.find(Name);return It==Video_Sounds.end()?0:It->second->Consumed;
 }
