@@ -1,3 +1,6 @@
+#include <string>
+#include <cstdlib>
+static std::string Appeal_Default_Resources() { const char *p=std::getenv("APPEAL_RESOURCE_FOLDER");return p&&*p?p:"./Resources"; }
 
 #ifdef __MINGW32__
 	///Windows
@@ -24,6 +27,8 @@
 #include "SFX.h"
 #include "Named_List.h"
 #include "File_IO.h"
+#include <cstdlib>
+
 
 
 std::string Resources, Music_Path, SFX_Path, Playlist_Path;
@@ -197,7 +202,7 @@ extern "C" void Set_Paths(std::string Path_of_Resources)
 
 extern "C" void Constructor()
 {
-	Set_Paths("./Resources");
+	Set_Paths((Appeal_Default_Resources()+""));
 	Frequency = 22050;
     Chanels = 2;
     Chunksize = 4096;   

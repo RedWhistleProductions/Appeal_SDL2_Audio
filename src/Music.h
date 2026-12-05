@@ -24,7 +24,8 @@
 #include <utility>
 #include <iostream>
 
-extern  std::string Music_Path;
+extern std::string Resources;
+extern std::string Music_Path;
 extern bool DEBUG;
 
 class Music
@@ -66,8 +67,10 @@ Music::~Music()
 int Music::Load(std::string Music_File)
 {
     Name = Music_File;
-    if(!std::filesystem::path(Music_File).is_absolute() && !std::filesystem::exists(Music_File))
-        Music_File = Music_Path + Name;
+    if(!std::filesystem::path(Music_File).is_absolute()) {
+        auto local=std::filesystem::path(Resources)/Music_File;
+        Music_File=std::filesystem::exists(local)?local.generic_string():Music_Path+Name;
+    }
 
     if(DEBUG) std::cout << "Loading: " << Music_File << std::endl;
 

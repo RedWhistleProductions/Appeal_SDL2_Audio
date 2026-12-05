@@ -4,7 +4,7 @@ SDL2/SDL2_mixer audio plugin for Appeal.
 
 ## Windows setup from a clone
 
-Clone into `Resources/Modules/Appeal_Module_Audio/Appeal_SDL2_Audio`.
+Clone into `Plugins/Audio/Appeal_SDL2_Audio`.
 From the plugin folder, run:
 
 ```powershell
@@ -31,7 +31,7 @@ Select the plugin in `Resources/Appeal/Setup/Config.Appeal` with:
 Add_Dynamic_Module Audio Appeal_SDL2_Audio
 ```
 
-Music and sound files belong in `Resources/Audio/Music` and `Resources/Audio/SFX`.
+Music and sound files belong in `Resources/Examples/Getting_Started/Audio/Music` and `Resources/Examples/Getting_Started/Audio/SFX`.
 The generic Test plugin script uses placeholder filenames; use real files to
 test playback with this plugin.
 

@@ -24,6 +24,7 @@
 #include <utility>
 #include <iostream>
 
+extern std::string Resources;
 extern std::string SFX_Path;
 
 class SFX
@@ -58,8 +59,10 @@ SFX::SFX()
 void SFX::Load(std::string File)
 {
     Name = File;
-    if(!std::filesystem::path(File).is_absolute() && !std::filesystem::exists(File))
-        File = SFX_Path + Name;
+    if(!std::filesystem::path(File).is_absolute()) {
+        auto local=std::filesystem::path(Resources)/File;
+        File=std::filesystem::exists(local)?local.generic_string():SFX_Path+Name;
+    }
     if(Effect != NULL)Mix_FreeChunk(Effect);
     Effect = Mix_LoadWAV(File.c_str() );
     /*
